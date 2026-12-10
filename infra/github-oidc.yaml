@@ -4,10 +4,13 @@ Description: >
   Deploy once from a laptop with admin access (see infra/README.md).
 
 Parameters:
-  GitHubRepo:
+  GitHubSubjectPrefix:
     Type: String
-    Default: mAtwAe/my_api
-    Description: owner/repo allowed to assume the deploy roles.
+    Default: repo:mAtwAe@21086620/my_api@1490672195
+    Description: >
+      Start of the OIDC "sub" claim GitHub sends for this repository. This repo uses
+      immutable subjects (repo:<owner>@<owner-id>/<repo>@<repo-id>). Check with:
+      gh api repos/mAtwAe/my_api/actions/oidc/customization/sub
   DeployBucketName:
     Type: String
     Default: my-api-deploy-623576874537-apse1
@@ -112,7 +115,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:environment:dev
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:environment:dev
       Policies:
         - PolicyName: deploy-dev
           PolicyDocument:
@@ -174,7 +177,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:environment:prod
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:environment:prod
       Policies:
         - PolicyName: deploy-prod
           PolicyDocument:
