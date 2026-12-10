@@ -1,14 +1,29 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
   "Transform": "AWS::Serverless-2016-10-31",
-  "Description": "my_api - ASP.NET Core minimal API running on AWS Lambda behind an API Gateway HTTP API.",
+  "Description": "my_api - ASP.NET Core minimal API on AWS Lambda behind an API Gateway HTTP API, with alarms and gradual deployments.",
   "Parameters": {
     "EnvironmentName": {
       "Type": "String",
       "AllowedValues": ["dev", "prod"],
       "Default": "dev",
       "Description": "Which environment this stack is (dev or prod)."
+    },
+    "DeploymentType": {
+      "Type": "String",
+      "AllowedValues": ["AllAtOnce", "Canary10Percent5Minutes", "Linear10PercentEvery1Minute"],
+      "Default": "AllAtOnce",
+      "Description": "How traffic moves to a new version. Canary/Linear roll back automatically if an alarm fires."
+    },
+    "AlarmEmail": {
+      "Type": "String",
+      "Default": "",
+      "NoEcho": true,
+      "Description": "Email address that receives alarm notifications. Leave empty for no email."
     }
+  },
+  "Conditions": {
+    "HasAlarmEmail": { "Fn::Not": [{ "Fn::Equals": [{ "Ref": "AlarmEmail" }, ""] }] }
   },
   "Resources": {
     "ApiFunction": {
@@ -19,8 +34,30 @@
         "CodeUri": "",
         "MemorySize": 512,
         "Timeout": 30,
+        "AutoPublishAlias": "live",
+        "DeploymentPreference": {
+          "Type": { "Ref": "DeploymentType" },
+          "Alarms": [
+            { "Ref": "LambdaErrorsAlarm" },
+            { "Ref": "ServerErrorsAlarm" }
+          ]
+        },
         "Policies": [
-          "AWSLambdaBasicExecutionRole"
+          "AWSLambdaBasicExecutionRole",
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "ReadOwnSettings",
+                "Effect": "Allow",
+                "Action": ["ssm:GetParametersByPath", "ssm:GetParameters", "ssm:GetParameter"],
+                "Resource": [
+                  { "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/my-api/${EnvironmentName}" },
+                  { "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/my-api/${EnvironmentName}/*" }
+                ]
+              }
+            ]
+          }
         ],
         "Environment": {
           "Variables": {
@@ -55,12 +92,124 @@
         "LogGroupName": { "Fn::Sub": "/aws/lambda/${ApiFunction}" },
         "RetentionInDays": 7
       }
+    },
+    "AlarmTopic": {
+      "Type": "AWS::SNS::Topic",
+      "Properties": {
+        "TopicName": { "Fn::Sub": "${AWS::StackName}-alarms" }
+      }
+    },
+    "AlarmEmailSubscription": {
+      "Type": "AWS::SNS::Subscription",
+      "Condition": "HasAlarmEmail",
+      "Properties": {
+        "TopicArn": { "Ref": "AlarmTopic" },
+        "Protocol": "email",
+        "Endpoint": { "Ref": "AlarmEmail" }
+      }
+    },
+    "LambdaErrorsAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": { "Fn::Sub": "${AWS::StackName}-lambda-errors" },
+        "AlarmDescription": "The Lambda function crashed or timed out (live alias). Triggers rollback during a gradual deployment.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Errors",
+        "Dimensions": [
+          { "Name": "FunctionName", "Value": { "Ref": "ApiFunction" } },
+          { "Name": "Resource", "Value": { "Fn::Sub": "${ApiFunction}:live" } }
+        ],
+        "Statistic": "Sum",
+        "Period": 60,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [{ "Ref": "AlarmTopic" }],
+        "OKActions": [{ "Ref": "AlarmTopic" }]
+      }
+    },
+    "ServerErrorsMetricFilter": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": { "Ref": "ApiFunctionLogGroup" },
+        "FilterPattern": "\"SERVER_ERROR\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": { "Fn::Sub": "my-api/${EnvironmentName}" },
+            "MetricName": "ServerErrors",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ServerErrorsAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": { "Fn::Sub": "${AWS::StackName}-server-errors" },
+        "AlarmDescription": "The app logged SERVER_ERROR (unhandled exception or 5xx response). Triggers rollback during a gradual deployment.",
+        "Namespace": { "Fn::Sub": "my-api/${EnvironmentName}" },
+        "MetricName": "ServerErrors",
+        "Statistic": "Sum",
+        "Period": 60,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [{ "Ref": "AlarmTopic" }],
+        "OKActions": [{ "Ref": "AlarmTopic" }]
+      }
+    },
+    "Api5xxAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": { "Fn::Sub": "${AWS::StackName}-api-5xx" },
+        "AlarmDescription": "The API returned server errors (HTTP 5xx). Includes API Gateway errors such as timeouts. Notification only (an API alarm cannot be a rollback alarm: circular dependency).",
+        "Namespace": "AWS/ApiGateway",
+        "MetricName": "5xx",
+        "Dimensions": [
+          { "Name": "ApiId", "Value": { "Ref": "ServerlessHttpApi" } }
+        ],
+        "Statistic": "Sum",
+        "Period": 60,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [{ "Ref": "AlarmTopic" }],
+        "OKActions": [{ "Ref": "AlarmTopic" }]
+      }
+    },
+    "SlowResponsesAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": { "Fn::Sub": "${AWS::StackName}-slow-responses" },
+        "AlarmDescription": "95% of requests should finish within 3 seconds (measured over 5 minutes).",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Duration",
+        "Dimensions": [
+          { "Name": "FunctionName", "Value": { "Ref": "ApiFunction" } }
+        ],
+        "ExtendedStatistic": "p95",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 3000,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [{ "Ref": "AlarmTopic" }],
+        "OKActions": [{ "Ref": "AlarmTopic" }]
+      }
     }
   },
   "Outputs": {
     "ApiURL": {
       "Description": "Base URL of the API",
       "Value": { "Fn::Sub": "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/" }
+    },
+    "AlarmTopicArn": {
+      "Description": "SNS topic that receives alarm notifications",
+      "Value": { "Ref": "AlarmTopic" }
     }
   }
 }

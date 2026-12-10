@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace my_api.Tests;
 
@@ -58,6 +62,21 @@ public class ApiEndpointTests(WebApplicationFactory<Program> factory)
         Assert.Null(AllowedOrigin(response));
     }
 
+    [Fact]
+    public async Task UnhandledException_ReturnsCleanServerError()
+    {
+        var client = factory
+            .WithWebHostBuilder(b => b.ConfigureServices(s =>
+                s.AddSingleton<IStartupFilter, ThrowingRouteStartupFilter>()))
+            .CreateClient();
+
+        var response = await client.GetAsync("/test/throw");
+        var body = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("Internal server error", body?.Error);
+    }
+
     private Task<HttpResponseMessage> SendWithOriginAsync(string origin)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, "/api/hello");
@@ -72,4 +91,15 @@ public class ApiEndpointTests(WebApplicationFactory<Program> factory)
 
     private sealed record HealthResponse(string Status, string Stage, string Environment, DateTime TimeUtc);
     private sealed record HelloResponse(string Message);
+    private sealed record ErrorResponse(string Error);
+
+    // Test-only: adds a route that throws, to check the error-handling middleware.
+    private sealed class ThrowingRouteStartupFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            next(app);
+            app.Map("/test/throw", b => b.Run(_ => throw new InvalidOperationException("test failure")));
+        };
+    }
 }

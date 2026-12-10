@@ -22,7 +22,7 @@ infra/github-oidc.yaml          AWS roles that let GitHub Actions deploy (OIDC, 
 |---|---|---|
 | GET | `/` | `my_api is running` |
 | GET | `/api/health` | `{ status, environment, timeUtc }` |
-| GET | `/api/hello?name=Ali` | `{ message: "Hello, Ali!" }` |
+| GET | `/api/hello?name=Ali` | `{ message: "<Greeting>, Ali!" }` (Greeting setting, default `Hello`) |
 
 ## Run locally
 
@@ -85,3 +85,57 @@ Build and test + Lint templates
 cd src/my_api
 dotnet lambda deploy-serverless   # uses aws-lambda-tools-defaults.json: stack my-api-dev
 ```
+
+## Monitoring and alarms
+
+Each stack (`my-api-dev`, `my-api-prod`) has an SNS topic `<stack>-alarms` and these CloudWatch alarms:
+
+| Alarm | Fires when | Rolls back a canary? |
+|---|---|---|
+| `<stack>-server-errors` | the app logs `SERVER_ERROR` (unhandled exception or 5xx response) | Yes |
+| `<stack>-lambda-errors` | the Lambda function crashes or times out | Yes |
+| `<stack>-api-5xx` | API Gateway returns 5xx (includes gateway timeouts) | No, email only |
+| `<stack>-slow-responses` | 95% of requests take longer than 3 s over 5 minutes | No, email only |
+
+**Email notifications:** set a repository variable, then merge any change (the next deploy subscribes the address):
+
+```powershell
+gh variable set ALARM_EMAIL --body "you@example.com"
+```
+
+AWS sends a confirmation email; click **Confirm subscription** or nothing is delivered.
+(Repository variables are visible to collaborators, not to the public.)
+
+```powershell
+aws cloudwatch describe-alarms --alarm-name-prefix my-api-prod --query "MetricAlarms[].[AlarmName,StateValue]" --output table
+```
+
+## Gradual deployments (prod)
+
+Prod uses **Canary10Percent5Minutes**: the new version gets 10% of traffic for 5 minutes, then 100%.
+If a rollback alarm fires during those 5 minutes, CodeDeploy sends all traffic back to the previous
+version automatically and the **Deploy to prod** job fails. Dev deploys all at once.
+
+Watch a deployment: AWS Console → **CodeDeploy** → **Deployments**.
+
+## Settings in Parameter Store
+
+On AWS the app loads parameters under `/my-api/<stage>/` (re-read every 5 minutes). They override `appsettings.json`.
+
+| Parameter | Setting | Example |
+|---|---|---|
+| `/my-api/dev/Greeting` | `Greeting` | `Hello from dev` (prod uses the default `Hello`) |
+| `/my-api/<stage>/AllowedOrigins/0` | `AllowedOrigins:0` | a frontend URL (read at startup) |
+
+```powershell
+# Create or change a setting
+aws ssm put-parameter --name /my-api/dev/Greeting --type String --value "Hi from dev" --overwrite
+
+# Secrets: use SecureString (encrypted). Never put secrets in appsettings.json or Git.
+aws ssm put-parameter --name /my-api/prod/SomeApiKey --type SecureString --value "..." 
+
+# List settings
+aws ssm get-parameters-by-path --path /my-api/dev --recursive --query "Parameters[].[Name,Type,Value]" --output table
+```
+
+The function can only read parameters for its own stage (`/my-api/dev/*` or `/my-api/prod/*`).

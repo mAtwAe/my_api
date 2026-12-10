@@ -9,7 +9,7 @@ One-time AWS setup that lets GitHub Actions deploy `my_api` **without storing an
 | `GitHubOidcProvider` | AWS trusts GitHub's login service (`token.actions.githubusercontent.com`) |
 | `my-api-github-deploy-dev` | Role GitHub uses in the **dev** environment: upload packages to the deploy bucket, deploy only the `my-api-dev` stack |
 | `my-api-github-deploy-prod` | Role GitHub uses in the **prod** environment: deploy only the `my-api-prod` stack |
-| `my-api-cfn-execution` | Role CloudFormation uses to create the app's resources (Lambda, HTTP API, IAM role, logs), limited to names starting with `my-api-` |
+| `my-api-cfn-execution` | Role CloudFormation uses to create the app's resources (Lambda, HTTP API, IAM roles, logs, CodeDeploy, SNS topics, CloudWatch alarms), limited to names starting with `my-api-` |
 
 Each GitHub role can only be used by workflow jobs in `mAtwAe/my_api` that run in the matching GitHub environment (`dev` or `prod`).
 
