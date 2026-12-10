@@ -2,6 +2,14 @@
   "AWSTemplateFormatVersion": "2010-09-09",
   "Transform": "AWS::Serverless-2016-10-31",
   "Description": "my_api - ASP.NET Core minimal API running on AWS Lambda behind an API Gateway HTTP API.",
+  "Parameters": {
+    "EnvironmentName": {
+      "Type": "String",
+      "AllowedValues": ["dev", "prod"],
+      "Default": "dev",
+      "Description": "Which environment this stack is (dev or prod)."
+    }
+  },
   "Resources": {
     "ApiFunction": {
       "Type": "AWS::Serverless::Function",
@@ -14,6 +22,15 @@
         "Policies": [
           "AWSLambdaBasicExecutionRole"
         ],
+        "Environment": {
+          "Variables": {
+            "APP_STAGE": { "Ref": "EnvironmentName" }
+          }
+        },
+        "Tags": {
+          "app": "my-api",
+          "environment": { "Ref": "EnvironmentName" }
+        },
         "Events": {
           "ProxyResource": {
             "Type": "HttpApi",

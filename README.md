@@ -12,6 +12,8 @@ src/my_api/                     the API
   serverless.template           AWS SAM template: Lambda + HTTP API + log retention
   aws-lambda-tools-defaults.json  deploy settings (region, stack name)
 tests/my_api.Tests/             xUnit tests (run the API in memory)
+infra/github-oidc.yaml          AWS roles that let GitHub Actions deploy (OIDC, no keys)
+.github/workflows/ci.yml        CI/CD pipeline: test -> dev -> approval -> prod
 ```
 
 ## Endpoints
@@ -56,24 +58,30 @@ git switch main; git pull
 Browsers only let the sites listed under `AllowedOrigins` in `src/my_api/appsettings.json` call the API.
 In Development, any `http://localhost:<port>` is also allowed, so `flutter run -d edge` works.
 
-## Deploy to AWS Lambda (manual, until CI/CD is set up)
+## Deployment (CI/CD)
 
-One-time setup:
+Every merge to `main` runs `.github/workflows/ci.yml`:
 
-```powershell
-winget install -e --id Amazon.AWSCLI      # then restart the terminal
-aws login                                 # or: aws configure
-dotnet tool install -g Amazon.Lambda.Tools
-aws s3 mb s3://<unique-bucket-name> --region ap-southeast-1
+```
+Build and test + Lint templates
+   -> Deploy to dev   (package once, deploy, smoke test /api/health)
+   -> waits for approval in GitHub (prod environment)
+   -> Deploy to prod  (same package, deploy, smoke test)
 ```
 
-Deploy (creates/updates the CloudFormation stack `my-api`):
+- Approve a prod deploy: GitHub -> Actions -> the run -> **Review deployments** -> tick `prod` -> **Approve and deploy**,
+  or `gh run list` then open the run in the browser with `gh run view <id> --web`.
+- GitHub logs in to AWS with OIDC (no stored keys). The AWS side is in [infra/](infra/README.md).
+- `/api/health` returns `stage`: `dev`, `prod`, or `local`.
+
+| Stack | URL |
+|---|---|
+| my-api-dev | https://4qr9el4ek4.execute-api.ap-southeast-1.amazonaws.com/ |
+| my-api-prod | shown on the GitHub `prod` environment after the first deploy |
+
+## Manual deploy to dev (from a laptop, admin credentials)
 
 ```powershell
 cd src/my_api
-dotnet lambda deploy-serverless --s3-bucket <unique-bucket-name>
+dotnet lambda deploy-serverless   # uses aws-lambda-tools-defaults.json: stack my-api-dev
 ```
-
-The output prints `ApiURL`. Test it: `<ApiURL>api/health`
-
-Remove everything: `dotnet lambda delete-serverless my-api`

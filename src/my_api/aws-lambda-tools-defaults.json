@@ -3,6 +3,8 @@
   "region": "ap-southeast-1",
   "configuration": "Release",
   "template": "serverless.template",
-  "stack-name": "my-api",
+  "stack-name": "my-api-dev",
+  "template-parameters": "EnvironmentName=dev",
+  "s3-bucket": "my-api-deploy-623576874537-apse1",
   "s3-prefix": "my-api/"
 }
