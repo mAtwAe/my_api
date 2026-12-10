@@ -1,0 +1,8 @@
+{
+  "profile": "",
+  "region": "ap-southeast-1",
+  "configuration": "Release",
+  "template": "serverless.template",
+  "stack-name": "my-api",
+  "s3-prefix": "my-api/"
+}
