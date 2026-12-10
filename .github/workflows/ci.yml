@@ -129,12 +129,16 @@ jobs:
 
       - name: Deploy dev stack
         id: deploy
+        env:
+          ALARM_EMAIL: ${{ vars.ALARM_EMAIL }}
         run: |
           stack="${APP_STACK_PREFIX}-dev"
+          overrides=(EnvironmentName=dev DeploymentType=AllAtOnce)
+          if [ -n "$ALARM_EMAIL" ]; then overrides+=("AlarmEmail=$ALARM_EMAIL"); fi
           aws cloudformation deploy \
             --template-file packaged.template \
             --stack-name "$stack" \
-            --parameter-overrides EnvironmentName=dev \
+            --parameter-overrides "${overrides[@]}" \
             --role-arn "${{ vars.CFN_EXECUTION_ROLE_ARN }}" \
             --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
             --no-fail-on-empty-changeset
@@ -153,7 +157,7 @@ jobs:
     name: Deploy to prod
     needs: deploy-dev
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40   # canary takes 5+ minutes
     # The "prod" environment requires a reviewer to approve before this job starts.
     environment:
       name: prod
@@ -176,14 +180,20 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Deploy prod stack
+      # Canary: 10% of traffic goes to the new version for 5 minutes. If a rollback alarm fires,
+      # CodeDeploy moves all traffic back to the previous version and this step fails.
+      - name: Deploy prod stack (canary, automatic rollback)
         id: deploy
+        env:
+          ALARM_EMAIL: ${{ vars.ALARM_EMAIL }}
         run: |
           stack="${APP_STACK_PREFIX}-prod"
+          overrides=(EnvironmentName=prod DeploymentType=Canary10Percent5Minutes)
+          if [ -n "$ALARM_EMAIL" ]; then overrides+=("AlarmEmail=$ALARM_EMAIL"); fi
           aws cloudformation deploy \
             --template-file packaged.template \
             --stack-name "$stack" \
-            --parameter-overrides EnvironmentName=prod \
+            --parameter-overrides "${overrides[@]}" \
             --role-arn "${{ vars.CFN_EXECUTION_ROLE_ARN }}" \
             --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
             --no-fail-on-empty-changeset
