@@ -1,0 +1,74 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+
+namespace my_api.Tests;
+
+// Starts the real API in memory (no network, no AWS) and calls its endpoints.
+public class ApiEndpointTests(WebApplicationFactory<Program> factory)
+    : IClassFixture<WebApplicationFactory<Program>>
+{
+    private const string AmplifyOrigin = "https://master.d3b5to6e3jjp6h.amplifyapp.com";
+
+    private readonly HttpClient _client = factory.CreateClient();
+
+    [Fact]
+    public async Task Root_ReturnsRunningMessage()
+    {
+        var text = await _client.GetStringAsync("/");
+
+        Assert.Equal("my_api is running", text);
+    }
+
+    [Fact]
+    public async Task Health_ReturnsOk()
+    {
+        var response = await _client.GetAsync("/api/health");
+        var body = await response.Content.ReadFromJsonAsync<HealthResponse>();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("ok", body?.Status);
+    }
+
+    [Theory]
+    [InlineData("/api/hello", "Hello, Flutter!")]
+    [InlineData("/api/hello?name=Ali", "Hello, Ali!")]
+    [InlineData("/api/hello?name=%20", "Hello, Flutter!")]
+    public async Task Hello_ReturnsGreeting(string url, string expected)
+    {
+        var body = await _client.GetFromJsonAsync<HelloResponse>(url);
+
+        Assert.Equal(expected, body?.Message);
+    }
+
+    [Fact]
+    public async Task Cors_AllowsConfiguredFrontend()
+    {
+        var response = await SendWithOriginAsync(AmplifyOrigin);
+
+        Assert.Equal(AmplifyOrigin, AllowedOrigin(response));
+    }
+
+    [Fact]
+    public async Task Cors_BlocksUnknownWebsite()
+    {
+        var response = await SendWithOriginAsync("https://evil.example.com");
+
+        Assert.Null(AllowedOrigin(response));
+    }
+
+    private Task<HttpResponseMessage> SendWithOriginAsync(string origin)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/hello");
+        request.Headers.Add("Origin", origin);
+        return _client.SendAsync(request);
+    }
+
+    private static string? AllowedOrigin(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Access-Control-Allow-Origin", out var values)
+            ? values.Single()
+            : null;
+
+    private sealed record HealthResponse(string Status, string Environment, DateTime TimeUtc);
+    private sealed record HelloResponse(string Message);
+}
