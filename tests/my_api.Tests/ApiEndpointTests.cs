@@ -28,6 +28,7 @@ public class ApiEndpointTests(WebApplicationFactory<Program> factory)
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("ok", body?.Status);
+        Assert.Equal("local", body?.Stage);
     }
 
     [Theory]
@@ -69,6 +70,6 @@ public class ApiEndpointTests(WebApplicationFactory<Program> factory)
             ? values.Single()
             : null;
 
-    private sealed record HealthResponse(string Status, string Environment, DateTime TimeUtc);
+    private sealed record HealthResponse(string Status, string Stage, string Environment, DateTime TimeUtc);
     private sealed record HelloResponse(string Message);
 }

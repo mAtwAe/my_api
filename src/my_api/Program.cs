@@ -29,6 +29,7 @@ app.MapGet("/", () => "my_api is running");
 app.MapGet("/api/health", () => Results.Ok(new
 {
     status = "ok",
+    stage = Environment.GetEnvironmentVariable("APP_STAGE") ?? "local",
     environment = app.Environment.EnvironmentName,
     timeUtc = DateTime.UtcNow
 }));

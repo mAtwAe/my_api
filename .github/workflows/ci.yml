@@ -1,27 +1,31 @@
-name: CI
+name: CI/CD
 
-# Runs on every pull request into main, and again after each merge to main.
+# Pull requests: build, test and lint only.
+# Merges to main: the same checks, then deploy to dev, then (after approval) to prod.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
 
-# Least privilege: this workflow only needs to read the code.
+# Least privilege by default. Deploy jobs add id-token: write for OIDC login to AWS.
 permissions:
   contents: read
 
-# If you push again to the same branch, cancel the older run.
+# Cancel older runs of the same pull request. Runs on main are never cancelled here,
+# so a deployment is never stopped half way (deploy jobs queue instead, see below).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
+
+env:
+  APP_STACK_PREFIX: my-api
 
 jobs:
   build-and-test:
     name: Build and test
     runs-on: ubuntu-latest
     timeout-minutes: 15
-
     steps:
       - name: Check out code
         uses: actions/checkout@v5
@@ -57,7 +61,6 @@ jobs:
     name: Lint SAM template
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - name: Check out code
         uses: actions/checkout@v5
@@ -70,5 +73,127 @@ jobs:
       - name: Install cfn-lint
         run: pip install cfn-lint
 
-      - name: Lint serverless.template
-        run: cfn-lint src/my_api/serverless.template
+      - name: Lint CloudFormation templates
+        run: cfn-lint --non-zero-exit-code error src/my_api/serverless.template infra/github-oidc.yaml
+
+  deploy-dev:
+    name: Deploy to dev
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-and-test, lint-template]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: dev
+      url: ${{ steps.deploy.outputs.api_url }}
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write   # lets the job get a short-lived OIDC token to log in to AWS
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v5
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Amazon.Lambda.Tools
+        run: dotnet tool install -g Amazon.Lambda.Tools
+
+      - name: Log in to AWS (dev role, via OIDC)
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Build ONCE: compile, zip, upload to S3, and write a template that points at that zip.
+      # The same packaged template is deployed to dev now and to prod later.
+      - name: Package the app
+        working-directory: src/my_api
+        run: >
+          dotnet lambda package-ci
+          --template serverless.template
+          --output-template "$GITHUB_WORKSPACE/packaged.template"
+          --s3-bucket "${{ vars.DEPLOY_BUCKET }}"
+          --s3-prefix "my-api/${{ github.sha }}/"
+
+      - name: Save packaged template for prod
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-template
+          path: packaged.template
+          retention-days: 30
+
+      - name: Deploy dev stack
+        id: deploy
+        run: |
+          stack="${APP_STACK_PREFIX}-dev"
+          aws cloudformation deploy \
+            --template-file packaged.template \
+            --stack-name "$stack" \
+            --parameter-overrides EnvironmentName=dev \
+            --role-arn "${{ vars.CFN_EXECUTION_ROLE_ARN }}" \
+            --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
+            --no-fail-on-empty-changeset
+          url=$(aws cloudformation describe-stacks --stack-name "$stack" \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiURL'].OutputValue" --output text)
+          echo "api_url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test dev
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors \
+            "${{ steps.deploy.outputs.api_url }}api/health" | tee health.json
+          echo
+          grep -q '"stage":"dev"' health.json
+
+  deploy-prod:
+    name: Deploy to prod
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The "prod" environment requires a reviewer to approve before this job starts.
+    environment:
+      name: prod
+      url: ${{ steps.deploy.outputs.api_url }}
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download packaged template (the exact build tested in dev)
+        uses: actions/download-artifact@v4
+        with:
+          name: packaged-template
+
+      - name: Log in to AWS (prod role, via OIDC)
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy prod stack
+        id: deploy
+        run: |
+          stack="${APP_STACK_PREFIX}-prod"
+          aws cloudformation deploy \
+            --template-file packaged.template \
+            --stack-name "$stack" \
+            --parameter-overrides EnvironmentName=prod \
+            --role-arn "${{ vars.CFN_EXECUTION_ROLE_ARN }}" \
+            --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
+            --no-fail-on-empty-changeset
+          url=$(aws cloudformation describe-stacks --stack-name "$stack" \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiURL'].OutputValue" --output text)
+          echo "api_url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test prod
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors \
+            "${{ steps.deploy.outputs.api_url }}api/health" | tee health.json
+          echo
+          grep -q '"stage":"prod"' health.json
